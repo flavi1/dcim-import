@@ -302,7 +302,11 @@ def run_import(cfg: Config, db: Database, volumes: list[Volume], opts: Options, 
     for warning in cfg.warnings:
         out(f"Avertissement (configuration) : {warning}")
     if not volumes:
-        out("Aucune carte avec un dossier DCIM trouvée (/media/$USER, /run/media/$USER).")
+        out("Aucune carte avec un dossier DCIM trouvée (/media/$USER, /run/media/$USER, "
+            "téléphones MTP montés par gvfs).")
+        out("Téléphone Android : déverrouillez-le, choisissez « Transfert de fichiers » dans la "
+            "notification USB, puis ouvrez-le une fois dans le gestionnaire de fichiers "
+            "(ou : gio mount -li).")
         return 0
 
     items, ignored = build_items(volumes, cfg, db, opts)

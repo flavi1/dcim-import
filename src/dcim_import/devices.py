@@ -3,17 +3,26 @@
 L'identité USB est lue directement dans sysfs (aucune commande externe) :
 point de montage -> major:minor (/proc/self/mountinfo) -> /sys/dev/block/M:m
 -> remontée des répertoires parents jusqu'au périphérique USB (idVendor/idProduct).
+
+Les téléphones Android (MTP/PTP) ne sont pas des périphériques de stockage de masse : pas de
+point de montage sous /media, pas de périphérique bloc. gvfs les expose sous
+/run/user/UID/gvfs/mtp:host=<nom>/<stockage>/DCIM (une entrée par stockage : mémoire interne,
+carte SD). Leur identité USB est retrouvée à partir du nom de l'hôte gvfs.
 """
 
 from __future__ import annotations
 
 import getpass
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import unquote
 
 MOUNTINFO = Path("/proc/self/mountinfo")
 SYS_DEV_BLOCK = Path("/sys/dev/block")
+SYS_USB_DEVICES = Path("/sys/bus/usb/devices")
+GVFS_PREFIXES = ("mtp:host=", "gphoto2:host=")
 
 
 @dataclass(frozen=True)
@@ -37,7 +46,49 @@ class Volume:
 
     @property
     def label(self) -> str:
+        host = gvfs_host(self.root)
+        if host:
+            return f"{unquote(host.split('=', 1)[1])} / {self.root.name}"
         return self.root.name or str(self.root)
+
+
+def gvfs_host(path: Path) -> str | None:
+    """Composant `mtp:host=…` (ou `gphoto2:host=…`) d'un chemin gvfs, sinon None."""
+    for part in (path, *path.parents):
+        if part.name.startswith(GVFS_PREFIXES):
+            return part.name
+    return None
+
+
+def default_gvfs_dir() -> Path:
+    return Path(f"/run/user/{os.getuid()}/gvfs")
+
+
+def identity_for_gvfs_host(host: str, sys_usb: Path = SYS_USB_DEVICES) -> UsbIdentity | None:
+    """Identité USB d'un hôte gvfs.
+
+    Deux formes de nom existent : `mtp:host=%5Busb%3A001%2C019%5D` (bus, périphérique ; change à
+    chaque branchement) et `mtp:host=MARQUE_MODELE_SERIE` (ou `vvvv_pppp_SERIE` selon la version).
+    """
+    name = unquote(host.split("=", 1)[1])
+    m = re.fullmatch(r"\[usb:(\d+),(\d+)\]", name)
+    try:
+        nodes = sorted(sys_usb.iterdir())
+    except OSError:
+        nodes = []
+    for node in nodes:
+        if m:
+            bus, dev = _read(node / "busnum"), _read(node / "devnum")
+            if bus and dev and int(bus) == int(m.group(1)) and int(dev) == int(m.group(2)):
+                return identity_from_syspath(node.resolve())
+            continue
+        serial = _read(node / "serial")
+        if serial and (name == serial or name.endswith("_" + serial)):
+            return identity_from_syspath(node.resolve())
+    m = re.fullmatch(r"([0-9a-fA-F]{4})_([0-9a-fA-F]{4})_.+", name)
+    if m:
+        return UsbIdentity(vendor_id=m.group(1).lower(), product_id=m.group(2).lower())
+    return None
 
 
 def default_bases(user: str | None = None) -> list[Path]:
@@ -123,29 +174,53 @@ def volume_from_root(
     root: Path,
     mountinfo: Path = MOUNTINFO,
     sys_dev_block: Path = SYS_DEV_BLOCK,
+    sys_usb: Path = SYS_USB_DEVICES,
 ) -> Volume | None:
     dcim = find_dcim(root)
     if dcim is None:
         return None
-    return Volume(root, dcim, usb_identity_for_path(root, mountinfo, sys_dev_block))
+    usb = usb_identity_for_path(root, mountinfo, sys_dev_block)
+    if usb is None:
+        host = gvfs_host(root)
+        if host:
+            usb = identity_for_gvfs_host(host, sys_usb)
+    return Volume(root, dcim, usb)
+
+
+def gvfs_storage_roots(gvfs_dir: Path) -> list[Path]:
+    """Stockages des appareils MTP/PTP montés par gvfs (mémoire interne, carte SD…)."""
+    roots: list[Path] = []
+    try:
+        hosts = sorted(h for h in gvfs_dir.iterdir() if h.name.startswith(GVFS_PREFIXES))
+    except OSError:
+        return roots
+    for host in hosts:
+        try:
+            roots.extend(sorted(c for c in host.iterdir() if c.is_dir()))
+        except OSError:  # téléphone verrouillé ou mode « charge seule »
+            continue
+    return roots
 
 
 def discover_volumes(
     bases: list[Path] | None = None,
     mountinfo: Path = MOUNTINFO,
     sys_dev_block: Path = SYS_DEV_BLOCK,
+    gvfs_dir: Path | None = None,
+    sys_usb: Path = SYS_USB_DEVICES,
 ) -> list[Volume]:
-    volumes: list[Volume] = []
+    roots: list[Path] = []
     for base in bases if bases is not None else default_bases():
         if not base.is_dir():
             continue
         try:
-            children = sorted(base.iterdir())
+            roots.extend(c for c in sorted(base.iterdir()) if c.is_dir())
         except OSError:
             continue
-        for child in children:
-            if child.is_dir():
-                vol = volume_from_root(child, mountinfo, sys_dev_block)
-                if vol:
-                    volumes.append(vol)
+    roots.extend(gvfs_storage_roots(gvfs_dir if gvfs_dir is not None else default_gvfs_dir()))
+    volumes: list[Volume] = []
+    for root in roots:
+        vol = volume_from_root(root, mountinfo, sys_dev_block, sys_usb)
+        if vol:
+            volumes.append(vol)
     return volumes

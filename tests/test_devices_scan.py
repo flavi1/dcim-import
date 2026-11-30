@@ -95,3 +95,56 @@ def test_scan_whitelist_and_hidden(tmp_path):
     found, ignored = scan_volume(vol)
     assert [(c.name, c.kind) for c in found] == [("FILE0001.JPG", "photo"), ("FILE0002.AVI", "video")]
     assert [p.name for p in ignored] == ["notes.docx"]
+
+
+def make_phone(tmp_path: Path, host: str):
+    gvfs = tmp_path / "run/user/1000/gvfs"
+    for storage in ("Internal shared storage", "Carte SD"):
+        (gvfs / host / storage / "DCIM/Camera").mkdir(parents=True)
+    (gvfs / "smb-share:server=nas").mkdir()
+    (gvfs / "mtp:host=verrouille").mkdir()
+    usb = tmp_path / "sys/bus/usb/devices/3-2"
+    usb.mkdir(parents=True)
+    for name, value in {"idVendor": "18d1", "idProduct": "4ee1", "manufacturer": "Google",
+                        "product": "Pixel 7", "serial": "28071FDH3", "busnum": "3", "devnum": "14"}.items():
+        (usb / name).write_text(value + "\n")
+    return gvfs, tmp_path / "sys/bus/usb/devices"
+
+
+def test_android_by_bus_and_device(tmp_path):
+    gvfs, sysusb = make_phone(tmp_path, "mtp:host=%5Busb%3A003%2C014%5D")
+    vols = devices.discover_volumes([], tmp_path / "none", tmp_path / "none", gvfs, sysusb)
+    assert [v.root.name for v in vols] == ["Carte SD", "Internal shared storage"]
+    assert all(v.usb.usb_id == "18d1:4ee1" and v.usb.product == "Pixel 7" for v in vols)
+    assert vols[0].label == "[usb:003,014] / Carte SD"
+
+
+def test_android_by_serial_name(tmp_path):
+    gvfs, sysusb = make_phone(tmp_path, "mtp:host=Google_Pixel_7_28071FDH3")
+    vols = devices.discover_volumes([], tmp_path / "none", tmp_path / "none", gvfs, sysusb)
+    assert len(vols) == 2 and vols[0].usb.usb_id == "18d1:4ee1"
+
+
+def test_android_vid_pid_name_without_sysfs(tmp_path):
+    gvfs, _ = make_phone(tmp_path, "mtp:host=18D1_4EE1_XYZ")
+    vols = devices.discover_volumes([], tmp_path / "none", tmp_path / "none", gvfs, tmp_path / "nosys")
+    assert vols[0].usb.usb_id == "18d1:4ee1"
+
+
+def test_android_source_option_resolves_identity(tmp_path):
+    gvfs, sysusb = make_phone(tmp_path, "mtp:host=%5Busb%3A003%2C014%5D")
+    root = gvfs / "mtp:host=%5Busb%3A003%2C014%5D" / "Internal shared storage"
+    vol = devices.volume_from_root(root, tmp_path / "none", tmp_path / "none", sysusb)
+    assert vol.usb.usb_id == "18d1:4ee1"
+
+
+def test_android_dcim_scan_skips_hidden_thumbnails(tmp_path):
+    gvfs, sysusb = make_phone(tmp_path, "mtp:host=%5Busb%3A003%2C014%5D")
+    root = gvfs / "mtp:host=%5Busb%3A003%2C014%5D" / "Internal shared storage"
+    (root / "DCIM/Camera/IMG_20260101_120000.jpg").write_bytes(b"x")
+    (root / "DCIM/.thumbnails").mkdir()
+    (root / "DCIM/.thumbnails/1.jpg").write_bytes(b"x")
+    (root / "DCIM/Camera/.trashed-1-IMG_1.jpg").write_bytes(b"x")
+    vol = devices.volume_from_root(root, tmp_path / "none", tmp_path / "none", sysusb)
+    found, _ = scan_volume(vol)
+    assert [c.name for c in found] == ["IMG_20260101_120000.jpg"]

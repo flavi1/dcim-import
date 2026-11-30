@@ -32,6 +32,31 @@ dcim-import              # import, puis proposition de vider la carte
 | `--init-config` | écrit la configuration par défaut pour l'éditer |
 | `--no-ffprobe` | n'utilise pas ffprobe |
 
+## Téléphones Android (MTP)
+
+Un téléphone Android n'est pas un disque : il se branche en MTP, sans point de montage sous
+`/media` ni périphérique bloc. Sous GNOME, Xfce, Cinnamon… gvfs l'expose dans
+`/run/user/UID/gvfs/mtp:host=…/<stockage>/DCIM` (une entrée par stockage : mémoire interne,
+carte SD), et `dcim-import` les détecte automatiquement.
+
+1. Branchez le téléphone et **déverrouillez-le**.
+2. Dans la notification USB, choisissez **Transfert de fichiers** (et non « Charge seule »).
+3. Ouvrez-le une fois dans le gestionnaire de fichiers, ou montez-le en ligne de commande :
+   `gio mount -li` (liste) puis `gio mount mtp://…`.
+4. `dcim-import --dry-run`, puis `dcim-import`.
+
+Notes :
+- L'identité USB est retrouvée depuis le nom de l'hôte gvfs (`[usb:bus,périphérique]` ou
+  `MARQUE_MODÈLE_SÉRIE`) : un profil `usb_id` ou `exif_make` fonctionne comme pour un appareil
+  photo. Un téléphone sans profil est copié en 2D.
+- Seul `DCIM/` est parcouru (`Camera/`, etc.). Captures d'écran, WhatsApp… sont hors de `DCIM`
+  et ne sont pas importées. Les miniatures et la corbeille Android (fichiers cachés) sont ignorées.
+- Copie et contrôle SHA-256 passent par MTP : c'est plus lent qu'une carte SD. La suppression
+  suit la même règle que pour une carte (fichiers copiés et vérifiés seulement).
+- Avec `jmtpfs`, `simple-mtpfs` ou `aft-mtp-mount` (montage FUSE où vous voulez), utilisez
+  `--source <point de montage>/<stockage>` ; l'identité USB n'est alors pas détectée.
+- Mode PTP (`gphoto2:host=…`) : détecté de la même façon.
+
 ## Déroulement
 
 1. **Détection** des volumes `/media/$USER/*` et `/run/media/$USER/*` contenant un dossier `DCIM`
