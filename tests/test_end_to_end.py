@@ -265,3 +265,56 @@ def test_cli_init_config(tmp_path, capsys):
     assert main(["--init-config", "--config", str(target)]) == 0
     assert "profile" in target.read_text()
     assert main(["--init-config", "--config", str(target)]) == 1
+
+
+def test_since_ignores_older_files_and_never_deletes_them(env):
+    tmp, cfg, db = env
+    vol = card(tmp)
+    media = vol.dcim / "100MEDIA"
+    make_jpeg(media / "FILE0001.JPG", dt="2026:11:20 10:00:00", payload=b"A")
+    make_jpeg(media / "FILE0002.JPG", dt="2026:11:29 10:00:00", payload=b"B")
+    make_avi(media / "FILE0003.AVI", date="2026-11-10", time="09:00:00")
+    console = Console()
+    opts = Options(assume_yes=True, use_ffprobe=False, now=NOW, since=datetime(2026, 11, 25))
+    assert run_import(cfg, db, [vol], opts, console.io()) == 0, console.text
+    assert files_under(cfg.photos_dir) == ["2026/11/29/10_00_00.3D.HSBS.jpg"]
+    assert files_under(cfg.videos_dir) == []
+    assert files_under(vol.dcim) == ["100MEDIA/FILE0001.JPG", "100MEDIA/FILE0003.AVI"]
+    assert "2 fichier(s) antérieur(s) ignoré(s)" in console.text
+    assert db.conn.execute("SELECT COUNT(*) FROM imports").fetchone()[0] == 1
+
+
+def test_since_boundary_is_inclusive_and_uses_corrected_date(env):
+    tmp, cfg, db = env
+    vol = card(tmp)
+    media = vol.dcim / "100MEDIA"
+    make_jpeg(media / "FILE0001.JPG", dt="2020:01:01 09:00:00", payload=b"A")
+    make_jpeg(media / "FILE0002.JPG", dt="2020:01:01 10:00:00", payload=b"B")
+    # horloge corrigée : le plus récent devient le 30/11/2026 11:00, l'autre 10:00
+    console = Console(answers=["2026-11-30 11:00:00", "o"])
+    opts = Options(no_delete=True, use_ffprobe=False, now=NOW, since=datetime(2026, 11, 30, 11, 0))
+    run_import(cfg, db, [vol], opts, console.io())
+    assert files_under(cfg.photos_dir) == ["2026/11/30/11_00_00.3D.HSBS.jpg"]
+
+
+def test_since_dry_run_and_known_files(env):
+    tmp, cfg, db = env
+    vol = card(tmp)
+    media = vol.dcim / "100MEDIA"
+    make_jpeg(media / "FILE0001.JPG", dt="2026:11:20 10:00:00", payload=b"A")
+    run_import(cfg, db, [vol], Options(no_delete=True, use_ffprobe=False, now=NOW), Console().io())
+    console = Console()
+    opts = Options(assume_yes=True, use_ffprobe=False, now=NOW, since=datetime(2026, 11, 25))
+    run_import(cfg, db, [vol], opts, console.io())
+    # déjà importé mais antérieur à --since : la carte n'est pas touchée
+    assert files_under(vol.dcim) == ["100MEDIA/FILE0001.JPG"]
+
+
+def test_cli_since_parsing():
+    from dcim_import.cli import build_parser
+
+    p = build_parser()
+    assert p.parse_args(["--since", "2026-11-25"]).since == datetime(2026, 11, 25)
+    assert p.parse_args(["--since", "2026-11-25 14:30"]).since == datetime(2026, 11, 25, 14, 30)
+    with pytest.raises(SystemExit):
+        p.parse_args(["--since", "hier"])

@@ -46,6 +46,7 @@ class Options:
     assume_yes: bool = False
     use_ffprobe: bool = True
     now: datetime | None = None
+    since: datetime | None = None  # ignore les fichiers dont la date (corrigée) est antérieure
 
 
 @dataclass
@@ -335,6 +336,15 @@ def run_import(cfg: Config, db: Database, volumes: list[Volume], opts: Options, 
                 )
     for item in items:
         item.final = item.meta.capture + delta
+
+    if opts.since:
+        older = [i for i in items if i.final < opts.since]
+        if older:
+            items = [i for i in items if i.final >= opts.since]
+            new = [i for i in items if i.status == "new"]
+            known = [i for i in items if i.status == "known"]
+            out(f"--since {opts.since:%Y-%m-%d %H:%M:%S} : {len(older)} fichier(s) antérieur(s) "
+                "ignoré(s) (ni copiés ni supprimés).")
 
     plan_destinations(items, cfg)
     for item in new:

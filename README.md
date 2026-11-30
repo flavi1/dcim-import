@@ -23,6 +23,7 @@ dcim-import              # import, puis proposition de vider la carte
 | Option | Effet |
 |---|---|
 | `--dry-run` | affiche le plan, ne copie ni ne supprime rien |
+| `--since DATE` | ignore les photos/vidéos antérieures à `AAAA-MM-JJ` (ou `AAAA-MM-JJ HH:MM[:SS]`) : ni copiées, ni supprimées de la carte |
 | `--no-delete` | ne propose pas de vider la carte |
 | `-y`, `--yes` | répond oui à la suppression ; ignore la correction d'horloge (mode non interactif) |
 | `--source RACINE` | traite cette carte (qui contient `DCIM/`) au lieu de la détection automatique |
@@ -69,6 +70,9 @@ Notes :
    futur), le programme demande sa vraie date. Le décalage obtenu est appliqué à tous les
    fichiers de la session : nom, dossier, dates EXIF / AVI de la **copie** (réécrites en place,
    sans recompression) et date du fichier. Rien n'est mémorisé d'une session à l'autre.
+   **Date de départ** (`--since`) : comparée à la date *après* correction d'horloge, borne incluse.
+   Les fichiers plus anciens sont ignorés complètement : jamais copiés, jamais proposés à la
+   suppression, même s'ils sont déjà dans le journal.
 5. **Copie** vers un fichier `.part`, vérification SHA-256 de la copie, puis renommage atomique.
    Collisions (même seconde) : `HH_MM_SS_1.ext`, `_2`… ; contenu identique : ignoré.
 6. **Journal SQLite** : l'identité d'un fichier est le SHA-256 de son contenu d'origine, ce qui

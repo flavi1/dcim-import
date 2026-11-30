@@ -18,6 +18,15 @@ from .profiles import DEFAULT_CONFIG, DEFAULT_CONFIG_PATH, ConfigError, load_con
 DEFAULT_LOG_PATH = Path("~/.dcim-import.log").expanduser()
 
 
+def parse_since(text: str) -> datetime:
+    for fmt in ("%Y-%m-%d", "%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"):
+        try:
+            return datetime.strptime(text.strip(), fmt)
+        except ValueError:
+            pass
+    raise argparse.ArgumentTypeError(f"date invalide : {text!r} (attendu AAAA-MM-JJ ou AAAA-MM-JJ HH:MM[:SS])")
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="dcim-import",
@@ -29,6 +38,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-delete", action="store_true", help="ne propose pas de vider la carte")
     p.add_argument("-y", "--yes", action="store_true",
                    help="répond oui à la suppression ; ignore la correction d'horloge (non interactif)")
+    p.add_argument("--since", type=parse_since, metavar="DATE",
+                   help="date de départ (AAAA-MM-JJ ou AAAA-MM-JJ HH:MM[:SS]) : les photos et vidéos "
+                   "antérieures sont ignorées, jamais copiées ni supprimées de la carte")
     p.add_argument("--config", type=Path, help=f"fichier de configuration (défaut : {DEFAULT_CONFIG_PATH})")
     p.add_argument("--db", type=Path, default=DEFAULT_DB_PATH, help=f"base SQLite (défaut : {DEFAULT_DB_PATH})")
     p.add_argument("--log", type=Path, default=DEFAULT_LOG_PATH, help=f"fichier journal (défaut : {DEFAULT_LOG_PATH})")
@@ -91,6 +103,7 @@ def main(argv: Sequence[str] | None = None, *, io: IO | None = None, now: dateti
         assume_yes=args.yes,
         use_ffprobe=not args.no_ffprobe,
         now=now,
+        since=args.since,
     )
     db = Database(args.db.expanduser())
     try:
