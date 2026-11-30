@@ -8,7 +8,7 @@ import os
 import re
 import shutil
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -288,8 +288,12 @@ def _log_unknown_devices(items: list[Item]) -> None:
             key = tuple(sorted(item.facts.items()))
             if key not in seen:
                 seen.add(key)
-                log.info("Appareil sans profil, copié en 2D. Bloc de configuration possible :\n%s",
-                         toml_snippet(item.facts))
+                if item.facts:
+                    log.info("Appareil sans profil, copié en 2D. Bloc de configuration possible :\n%s",
+                             toml_snippet(item.facts))
+                else:
+                    log.info("Fichier copié en 2D (%s) : aucun identifiant exploitable "
+                             "(carte lue sans lien USB et fichier sans EXIF).", item.cand.name)
 
 
 def run_import(cfg: Config, db: Database, volumes: list[Volume], opts: Options, io: IO) -> int:
