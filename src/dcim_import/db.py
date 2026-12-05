@@ -100,6 +100,18 @@ class Database:
                  datetime.now().isoformat(timespec="seconds")),
             )
 
+    def find_by_dest(self, dest_path: str) -> Record | None:
+        row = self.conn.execute(
+            "SELECT * FROM imports WHERE dest_path = ? ORDER BY id DESC LIMIT 1", (dest_path,)).fetchone()
+        return _row_to_record(row) if row else None
+
+    def update_dest(self, sha256: str, dest_path: str, dest_size: int, dest_sha256: str) -> None:
+        """Après conversion : le fichier d'arrivée change, l'identité d'origine (sha256) reste."""
+        with self.conn:
+            self.conn.execute(
+                "UPDATE imports SET dest_path = ?, dest_size = ?, dest_sha256 = ? WHERE sha256 = ?",
+                (dest_path, dest_size, dest_sha256, sha256))
+
     def mark_deleted(self, sha256: str) -> None:
         with self.conn:
             self.conn.execute(

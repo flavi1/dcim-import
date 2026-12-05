@@ -114,6 +114,33 @@ des alternatives (OU). Clés : `usb_id`, `usb_vendor`, `usb_product`, `exif_make
 Limite connue : une vidéo AVI d'un appareil lue dans un lecteur de cartes (sans identifiant USB)
 n'a aucune métadonnée d'appareil et ne peut pas être rattachée à un profil.
 
+## Amélioration et compression (`dcim-postprocess`)
+
+Commande à lancer après l'import, sur les fichiers déjà présents : **toutes les photos deviennent des AVIF** (EXIF conservé,
+orientation appliquée aux pixels) et **toutes les vidéos des WebM** (VP9 + Opus). Pour les appareils dont le profil porte
+`enhance = true` (par défaut la caméra 3D DVC), des traitements ordinaires sont appliqués avant compression :
+
+1. niveaux : point noir / blanc estimés sur la photo (ou sur 8 images d'une vidéo, pour ne pas scintiller), étirement linéaire ;
+2. saturation ×1,25 (atténuée dans les hautes lumières) ;
+3. désembuage par Richardson-Lucy, photos seulement (8 itérations, σ 1,2 pixel affiché) ;
+4. netteté (masque flou sur la luminance, avec seuil contre le bruit).
+
+Aucun de ces traitements n'est propre à la stéréo ; seule la géométrie compte : dans un fichier `.3D.HSBS` les pixels sont
+deux fois plus fins en largeur, donc les noyaux de flou sont deux fois plus étroits en x.
+Le fichier AVIF/WebM remplace l'original après vérification ; la base SQLite garde le sha256 d'origine et reçoit le nouveau
+chemin, la nouvelle taille et le nouveau hash, si bien que l'importeur reconnaît toujours les fichiers de la carte.
+
+```
+pip install -e '.[postprocess]'            # numpy, Pillow, scipy ; ffmpeg doit être dans le PATH
+cp -a ~/Images/Photos ~/Images/Photos.sauvegarde && cp -a ~/Videos ~/Videos.sauvegarde
+dcim-postprocess --dry-run                 # liste ce qui sera fait
+dcim-postprocess                           # photos : ~/Images/Photos, vidéos : ~/Videos (chemins de la configuration)
+```
+
+Options : `--no-enhance`, `--enhance-profile NOM`, `--enhance-all`, `--no-photos`, `--no-videos`, `--keep-originals`,
+`--quality` (AVIF, 60) et `--crf` (VP9, 33) ; la configuration accepte `[postprocess] avif_quality / webm_crf`.
+Un fichier dont l'AVIF/WebM existe déjà est ignoré, et l'amélioration ne s'applique donc qu'une fois.
+
 ## Développement
 
 ```bash

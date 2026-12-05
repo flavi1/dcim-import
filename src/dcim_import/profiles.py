@@ -34,11 +34,16 @@ stale_days = 90
 #   ".3D.FSBS" / ".3D.FTAB" (pleine résolution)
 # Sans `suffix` : appareil 2D. Dans un bloc [[profile.match]], toutes les clés doivent
 # correspondre (ET) ; plusieurs blocs = alternatives (OU). Jokers acceptés (*, ?).
+# [postprocess]
+# avif_quality = 60   # 0–100 (dcim-postprocess)
+# webm_crf = 33       # 0–63, plus petit = meilleure qualité
+#
 # Clés : usb_id, usb_vendor, usb_product, exif_make, exif_model, exif_software.
 
 [[profile]]
 name = "Caméra 3D DVC (Ambarella)"
 suffix = ".3D.HSBS"
+enhance = true               # dcim-postprocess : niveaux, saturation, désembuage, netteté
 
   [[profile.match]]          # branchée en USB (les deux unités : carte et mémoire interne)
   usb_id = "0d64:5566"
@@ -57,6 +62,7 @@ class Profile:
     name: str
     suffix: str = ""
     matches: list[dict[str, str]] = field(default_factory=list)
+    enhance: bool = False  # dcim-postprocess : niveaux, saturation, désembuage, netteté pour cet appareil
 
 
 @dataclass
@@ -64,6 +70,8 @@ class Config:
     photos_dir: Path
     videos_dir: Path
     stale_days: int = 90
+    avif_quality: int = 60
+    webm_crf: int = 33
     profiles: list[Profile] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
 
@@ -82,6 +90,8 @@ def parse_config(text: str) -> Config:
         photos_dir=Path(paths.get("photos", "~/Images/Photos")).expanduser(),
         videos_dir=Path(paths.get("videos", "~/Videos")).expanduser(),
         stale_days=int(data.get("clock", {}).get("stale_days", 90)),
+        avif_quality=int(data.get("postprocess", {}).get("avif_quality", 60)),
+        webm_crf=int(data.get("postprocess", {}).get("webm_crf", 33)),
     )
     for i, raw in enumerate(data.get("profile", []), start=1):
         name = str(raw.get("name", f"profil {i}"))
@@ -103,7 +113,7 @@ def parse_config(text: str) -> Config:
                 blocks.append({k: str(v) for k, v in block.items()})
         if not blocks:
             cfg.warnings.append(f"profil « {name} » : aucun critère de correspondance, il ne sera jamais utilisé")
-        cfg.profiles.append(Profile(name, suffix, blocks))
+        cfg.profiles.append(Profile(name, suffix, blocks, bool(raw.get("enhance", False))))
     return cfg
 
 

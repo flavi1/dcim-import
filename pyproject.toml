@@ -14,9 +14,11 @@ dependencies = []
 
 [project.optional-dependencies]
 dev = ["pytest"]
+postprocess = ["numpy", "Pillow>=11", "scipy"]
 
 [project.scripts]
 dcim-import = "dcim_import.cli:main"
+dcim-postprocess = "dcim_import.postprocess:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
