@@ -24,26 +24,34 @@ DEFAULT_CONFIG = """\
 photos = "~/Images/Photos"
 videos = "~/Videos"
 
+[compression]
+# Appliquée à TOUS les fichiers, après l'éventuel post-traitement du profil.
+photo = "avif"        # "avif" (nécessite Pillow) ou "none"
+photo_quality = 60    # 0–100
+video = "webm"        # "webm" (VP9 + Opus, nécessite ffmpeg) ou "none"
+video_crf = 45        # 0–63, plus petit = meilleure qualité mais fichier plus gros (capteurs bruités : 40–50)
+
 [clock]
 # Si le fichier le plus récent de la carte a plus de N jours (ou est dans le futur),
 # le programme demande sa vraie date et en déduit un décalage appliqué à toute la session.
 stale_days = 90
 
+# `photo_postprocess` / `video_postprocess` (facultatifs) : commande lancée sur CHAQUE fichier de l'appareil,
+# {in} = fichier copié, {out} = fichier à produire (.png pour une photo, .mkv pour une vidéo), {suffix} = ex. .3D.HSBS.
+# Le script ne connaît ni dossier ni base (voir sample-postprocess/enhance-media). Exige une compression.
+#
 # Un profil associe un appareil à un suffixe 3D (convention Kodi/Emby) :
 #   ".3D.HSBS" (side-by-side demi-résolution)   ".3D.HTAB" (top-and-bottom demi-résolution)
 #   ".3D.FSBS" / ".3D.FTAB" (pleine résolution)
 # Sans `suffix` : appareil 2D. Dans un bloc [[profile.match]], toutes les clés doivent
 # correspondre (ET) ; plusieurs blocs = alternatives (OU). Jokers acceptés (*, ?).
-# [postprocess]
-# avif_quality = 60   # 0–100 (dcim-postprocess)
-# webm_crf = 33       # 0–63, plus petit = meilleure qualité
-#
 # Clés : usb_id, usb_vendor, usb_product, exif_make, exif_model, exif_software.
 
 [[profile]]
 name = "Caméra 3D DVC (Ambarella)"
 suffix = ".3D.HSBS"
-enhance = true               # dcim-postprocess : niveaux, saturation, désembuage, netteté
+photo_postprocess = "enhance-media --suffix={suffix} {in} {out}"
+video_postprocess = "enhance-media --suffix={suffix} {in} {out}"
 
   [[profile.match]]          # branchée en USB (les deux unités : carte et mémoire interne)
   usb_id = "0d64:5566"
@@ -62,7 +70,8 @@ class Profile:
     name: str
     suffix: str = ""
     matches: list[dict[str, str]] = field(default_factory=list)
-    enhance: bool = False  # dcim-postprocess : niveaux, saturation, désembuage, netteté pour cet appareil
+    photo_postprocess: str = ""  # commande appliquée à chaque photo de cet appareil ({in} {out} {suffix})
+    video_postprocess: str = ""
 
 
 @dataclass
@@ -70,8 +79,10 @@ class Config:
     photos_dir: Path
     videos_dir: Path
     stale_days: int = 90
-    avif_quality: int = 60
-    webm_crf: int = 33
+    photo_format: str = "none"   # compression finale : "avif" | "none"
+    photo_quality: int = 60
+    video_format: str = "none"   # "webm" | "none"
+    video_crf: int = 45
     profiles: list[Profile] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
 
@@ -90,9 +101,14 @@ def parse_config(text: str) -> Config:
         photos_dir=Path(paths.get("photos", "~/Images/Photos")).expanduser(),
         videos_dir=Path(paths.get("videos", "~/Videos")).expanduser(),
         stale_days=int(data.get("clock", {}).get("stale_days", 90)),
-        avif_quality=int(data.get("postprocess", {}).get("avif_quality", 60)),
-        webm_crf=int(data.get("postprocess", {}).get("webm_crf", 33)),
+        photo_format=str(data.get("compression", {}).get("photo", "none")).lower(),
+        photo_quality=int(data.get("compression", {}).get("photo_quality", 60)),
+        video_format=str(data.get("compression", {}).get("video", "none")).lower(),
+        video_crf=int(data.get("compression", {}).get("video_crf", 45)),
     )
+    for key, allowed in (("photo_format", ("avif", "none")), ("video_format", ("webm", "none"))):
+        if getattr(cfg, key) not in allowed:
+            raise ConfigError(f"[compression] {key[:5]} : « {getattr(cfg, key)} » inconnu (attendu : {' ou '.join(allowed)})")
     for i, raw in enumerate(data.get("profile", []), start=1):
         name = str(raw.get("name", f"profil {i}"))
         suffix = str(raw.get("suffix", ""))
@@ -113,7 +129,13 @@ def parse_config(text: str) -> Config:
                 blocks.append({k: str(v) for k, v in block.items()})
         if not blocks:
             cfg.warnings.append(f"profil « {name} » : aucun critère de correspondance, il ne sera jamais utilisé")
-        cfg.profiles.append(Profile(name, suffix, blocks, bool(raw.get("enhance", False))))
+        pp, vp = str(raw.get("photo_postprocess", "")), str(raw.get("video_postprocess", ""))
+        cfg.profiles.append(Profile(name, suffix, blocks, pp, vp))
+    for profile in cfg.profiles:
+        if profile.photo_postprocess and cfg.photo_format == "none":
+            raise ConfigError(f"profil « {profile.name} » : photo_postprocess exige [compression] photo = \"avif\"")
+        if profile.video_postprocess and cfg.video_format == "none":
+            raise ConfigError(f"profil « {profile.name} » : video_postprocess exige [compression] video = \"webm\"")
     return cfg
 
 

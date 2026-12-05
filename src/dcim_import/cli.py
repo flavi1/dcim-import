@@ -47,6 +47,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--source", type=Path, action="append",
                    help="racine d'une carte à traiter (contenant DCIM) au lieu de la détection automatique")
     p.add_argument("--no-ffprobe", action="store_true", help="n'utilise pas ffprobe (détection 3D des vidéos)")
+    p.add_argument("--reprocess", type=Path, nargs="+", metavar="CHEMIN",
+                   help="applique la chaîne (post-traitement du profil + compression) aux fichiers déjà importés, "
+                        "récursivement dans ces dossiers ou fichiers, puis quitte")
+    p.add_argument("--keep-originals", action="store_true", help="avec --reprocess : garde les fichiers d'origine")
     p.add_argument("--init-config", action="store_true", help="écrit la configuration par défaut puis quitte")
     p.add_argument("--version", action="version", version=f"dcim-import {__version__}")
     return p
@@ -85,6 +89,16 @@ def main(argv: Sequence[str] | None = None, *, io: IO | None = None, now: dateti
         return 2
 
     _setup_logging(args.log)
+
+    if args.reprocess:
+        from .reprocess import reprocess
+
+        db = Database(args.db.expanduser())
+        try:
+            return reprocess(cfg, db, [p.expanduser() for p in args.reprocess], dry_run=args.dry_run,
+                             keep_originals=args.keep_originals, out=io.out)
+        finally:
+            db.close()
 
     if args.source:
         volumes = []

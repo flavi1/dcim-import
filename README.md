@@ -114,32 +114,44 @@ des alternatives (OU). Clés : `usb_id`, `usb_vendor`, `usb_product`, `exif_make
 Limite connue : une vidéo AVI d'un appareil lue dans un lecteur de cartes (sans identifiant USB)
 n'a aucune métadonnée d'appareil et ne peut pas être rattachée à un profil.
 
-## Amélioration et compression (`dcim-postprocess`)
+## Post-traitement et compression
 
-Commande à lancer après l'import, sur les fichiers déjà présents : **toutes les photos deviennent des AVIF** (EXIF conservé,
-orientation appliquée aux pixels) et **toutes les vidéos des WebM** (VP9 + Opus). Pour les appareils dont le profil porte
-`enhance = true` (par défaut la caméra 3D DVC), des traitements ordinaires sont appliqués avant compression :
-
-1. niveaux : point noir / blanc estimés sur la photo (ou sur 8 images d'une vidéo, pour ne pas scintiller), étirement linéaire ;
-2. saturation ×1,25 (atténuée dans les hautes lumières) ;
-3. désembuage par Richardson-Lucy, photos seulement (8 itérations, σ 1,2 pixel affiché) ;
-4. netteté (masque flou sur la luminance, avec seuil contre le bruit).
-
-Aucun de ces traitements n'est propre à la stéréo ; seule la géométrie compte : dans un fichier `.3D.HSBS` les pixels sont
-deux fois plus fins en largeur, donc les noyaux de flou sont deux fois plus étroits en x.
-Le fichier AVIF/WebM remplace l'original après vérification ; la base SQLite garde le sha256 d'origine et reçoit le nouveau
-chemin, la nouvelle taille et le nouveau hash, si bien que l'importeur reconnaît toujours les fichiers de la carte.
+Chaque fichier suit la même chaîne, à l'import comme sur les fichiers déjà présents :
 
 ```
-pip install -e '.[postprocess]'            # numpy, Pillow, scipy ; ffmpeg doit être dans le PATH
-cp -a ~/Images/Photos ~/Images/Photos.sauvegarde && cp -a ~/Videos ~/Videos.sauvegarde
-dcim-postprocess --dry-run                 # liste ce qui sera fait
-dcim-postprocess                           # photos : ~/Images/Photos, vidéos : ~/Videos (chemins de la configuration)
+copie vérifiée (SHA-256) → [post-traitement du profil] → compression → nom définitif + indexation SQLite
 ```
 
-Options : `--no-enhance`, `--enhance-profile NOM`, `--enhance-all`, `--no-photos`, `--no-videos`, `--keep-originals`,
-`--quality` (AVIF, 60) et `--crf` (VP9, 33) ; la configuration accepte `[postprocess] avif_quality / webm_crf`.
-Un fichier dont l'AVIF/WebM existe déjà est ignoré, et l'amélioration ne s'applique donc qu'une fois.
+Rien n'est supprimé sur la carte, et la base n'est renseignée, qu'une fois la chaîne entièrement réussie (un échec laisse
+la carte intacte et ne laisse aucun fichier de travail).
+
+**Compression globale** (tous les fichiers, section `[compression]` de la configuration) : `photo = "avif"` (Pillow ≥ 11.3,
+EXIF conservé, orientation appliquée aux pixels) et `video = "webm"` (VP9 + Opus, ffmpeg) ; `"none"` désactive.
+Le nom définitif porte l'extension finale (`HH_MM_SS[.3D.HSBS].avif`) ; la base garde le sha256 de l'original (identité)
+et reçoit chemin, taille et hash du fichier final.
+
+**Post-traitement par appareil** (facultatif, dans le profil) : `photo_postprocess` / `video_postprocess` sont des
+commandes lancées sur chaque fichier de l'appareil, avec `{in}` (fichier copié), `{out}` (à produire : `.png` pour une
+photo, `.mkv` pour une vidéo) et `{suffix}` (ex. `.3D.HSBS`). Le programme ne connaît ni dossier, ni base, ni compression.
+`sample-postprocess/enhance-media` en est un exemple (niveaux, saturation, désembuage Richardson-Lucy pour les photos,
+netteté) : copiez-le dans `~/.local/bin` (dépendances : `python3-numpy python3-pil python3-scipy ffmpeg`).
+
+```toml
+[compression]
+photo = "avif"
+video = "webm"
+video_crf = 45
+
+[[profile]]
+name = "Caméra 3D DVC (Ambarella)"
+suffix = ".3D.HSBS"
+photo_postprocess = "enhance-media --suffix={suffix} {in} {out}"
+video_postprocess = "enhance-media --suffix={suffix} {in} {out}"
+```
+
+**Fichiers déjà importés** : `dcim-import --reprocess DOSSIER…` applique la chaîne récursivement (profil : celui de la base,
+sinon celui dont le suffixe 3D est dans le nom du fichier, sinon compression seule). Un fichier déjà au format final est
+ignoré, la commande peut donc être relancée sans risque ; `--dry-run` liste le plan, `--keep-originals` garde les originaux.
 
 ## Développement
 

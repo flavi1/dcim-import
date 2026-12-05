@@ -17,6 +17,7 @@ from .db import Database, Record
 from .devices import Volume
 from .meta import Meta, read_meta, shift_dates
 from .naming import unique_dest
+from .process import Bar, ProcessError, check_tools, final_ext, needs_processing, transform
 from .profiles import (
     Config,
     Profile,
@@ -143,7 +144,7 @@ def plan_destinations(items: list[Item], cfg: Config) -> None:
     for item in sorted((i for i in items if i.status == "new"), key=lambda i: (i.final, str(i.cand.path))):
         base = cfg.photos_dir if item.cand.kind == "photo" else cfg.videos_dir
         item.dest, item.collided_with = unique_dest(
-            base, item.final, item.decision.suffix, item.cand.path.suffix, reserved
+            base, item.final, item.decision.suffix, final_ext(cfg, item.cand.kind, item.cand.path.suffix), reserved
         )
         reserved.add(item.dest)
 
@@ -190,10 +191,13 @@ def _find_identical(item: Item, sha: str) -> Path | None:
     return None
 
 
-def copy_item(item: Item, db: Database, delta: timedelta) -> None:
+def copy_item(item: Item, db: Database, delta: timedelta, cfg: Config | None = None) -> None:
     cand, dest = item.cand, item.dest
     dest.parent.mkdir(parents=True, exist_ok=True)
-    part = dest.with_name(dest.name + ".part")
+    out_part = dest.with_name(dest.name + ".part")
+    processing = cfg is not None and needs_processing(cfg, item.profile, cand.kind)
+    # avec traitement : copie de travail à l'extension d'origine (les outils s'y fient), le résultat va dans out_part
+    part = dest.with_name(f".{dest.stem}.work{cand.path.suffix.lower()}") if processing else out_part
     try:
         sha = copy_with_hash(cand.path, part)
         if sha256_file(part) != sha:
@@ -226,6 +230,16 @@ def copy_item(item: Item, db: Database, delta: timedelta) -> None:
         else:
             os.utime(part, ns=(cand.mtime_ns, cand.mtime_ns))
             dest_sha = sha
+        if processing:
+            bar = Bar(dest.name)
+            try:
+                transform(cand.kind, part, out_part, cfg=cfg, profile=item.profile, suffix=item.decision.suffix, progress=bar)
+            finally:
+                bar.clear()
+            os.utime(out_part, ns=(os.stat(part).st_mtime_ns,) * 2)
+            part.unlink()
+            part = out_part
+            dest_sha = sha256_file(out_part)
         if dest.exists():
             raise FileExistsError(f"{dest} existe déjà")
         size = part.stat().st_size
@@ -236,10 +250,11 @@ def copy_item(item: Item, db: Database, delta: timedelta) -> None:
     except Exception as exc:  # une erreur sur un fichier ne doit pas arrêter les autres
         item.status, item.error = "error", str(exc)
         log.error("échec de copie %s : %s", cand.path, exc)
-        try:
-            part.unlink()
-        except OSError:
-            pass
+        for leftover in {part, out_part}:
+            try:
+                leftover.unlink()
+            except OSError:
+                pass
 
 
 def _record(item: Item, sha: str, delta: timedelta, dest: Path, size: int, dest_sha: str) -> Record:
@@ -361,6 +376,14 @@ def run_import(cfg: Config, db: Database, volumes: list[Volume], opts: Options, 
         out(space_error)
         return 2
 
+    wanted = [(i.profile, i.cand.kind) for i in new if needs_processing(cfg, i.profile, i.cand.kind)]
+    problems = check_tools(cfg, wanted)
+    if problems:
+        for problem in problems:
+            out(f"Impossible de traiter les fichiers : {problem}")
+        out("Rien n'a été copié ni supprimé.")
+        return 2
+
     if opts.dry_run:
         for item in sorted(new, key=lambda i: str(i.dest)):
             out(f"  {item.cand.name} -> {item.dest}")
@@ -369,7 +392,7 @@ def run_import(cfg: Config, db: Database, volumes: list[Volume], opts: Options, 
 
     for n, item in enumerate(sorted(new, key=lambda i: (i.final, str(i.cand.path))), start=1):
         out(f"[{n}/{len(new)}] {item.cand.name} -> {item.dest}")
-        copy_item(item, db, delta)
+        copy_item(item, db, delta, cfg)
         if item.status == "error":
             out(f"    ERREUR : {item.error}")
 

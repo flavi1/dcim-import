@@ -1,0 +1,192 @@
+"""Post-traitement externe puis compression d'un fichier copié (photo → AVIF, vidéo → WebM).
+
+Chaîne appliquée à UN fichier, indépendamment de tout dossier ou de la base :
+    fichier copié ──[commande du profil, facultative]──▶ .png / .mkv ──[compression]──▶ .avif / .webm
+La commande est un programme externe (voir sample-postprocess/) : il lit {in}, écrit {out}, c'est tout.
+"""
+
+from __future__ import annotations
+
+import json
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Callable
+
+from .profiles import Config, Profile
+
+Progress = Callable[[float, str], None]
+
+
+class ProcessError(Exception):
+    pass
+
+
+def final_ext(cfg: Config, kind: str, current_ext: str) -> str:
+    """Extension du fichier une fois traité (celle d'origine si aucune compression n'est configurée)."""
+    fmt = cfg.photo_format if kind == "photo" else cfg.video_format
+    return {"avif": ".avif", "webm": ".webm"}.get(fmt, current_ext.lower())
+
+
+def command_for(profile: Profile | None, kind: str) -> str:
+    if profile is None:
+        return ""
+    return profile.photo_postprocess if kind == "photo" else profile.video_postprocess
+
+
+def needs_processing(cfg: Config, profile: Profile | None, kind: str) -> bool:
+    fmt = cfg.photo_format if kind == "photo" else cfg.video_format
+    return fmt != "none" or bool(command_for(profile, kind))
+
+
+def check_tools(cfg: Config, profiles_and_kinds: list[tuple[Profile | None, str]]) -> list[str]:
+    """Problèmes (programmes ou modules manquants) qui empêcheraient la chaîne de fonctionner."""
+    problems: list[str] = []
+    kinds = {k for _, k in profiles_and_kinds}
+    if "photo" in kinds and cfg.photo_format == "avif":
+        try:
+            from PIL import features
+
+            if not features.check("avif"):
+                problems.append("Pillow est installé mais sans AVIF (Pillow ≥ 11.3 ou paquet python3-pil récent requis)")
+        except ImportError:
+            problems.append("module Pillow absent (sudo apt install python3-pil)")
+    if "video" in kinds and cfg.video_format == "webm":
+        for tool in ("ffmpeg", "ffprobe"):
+            if not shutil.which(tool):
+                problems.append(f"{tool} introuvable (sudo apt install ffmpeg)")
+    seen: set[tuple[int, str]] = set()
+    for profile, kind in profiles_and_kinds:
+        if (id(profile), kind) in seen:
+            continue
+        seen.add((id(profile), kind))
+        cmd = command_for(profile, kind)
+        if cmd:
+            head = shlex.split(cmd)[0]
+            if not shutil.which(head):
+                problems.append(f"commande « {head} » introuvable (profil « {profile.name} », {kind}s) : copiez-la dans ~/.local/bin")
+    return problems
+
+
+def run_command(template: str, src: Path, out: Path, suffix: str) -> None:
+    args = [a.replace("{in}", str(src)).replace("{out}", str(out)).replace("{suffix}", suffix) for a in shlex.split(template)]
+    try:
+        done = subprocess.run(args, stdin=subprocess.DEVNULL)
+    except OSError as exc:
+        raise ProcessError(f"{args[0]} : {exc}") from exc
+    if done.returncode != 0:
+        raise ProcessError(f"{args[0]} a échoué (code {done.returncode})")
+    if not out.is_file() or out.stat().st_size == 0:
+        raise ProcessError(f"{args[0]} n'a rien produit")
+
+
+def compress_photo(image: Path, out: Path, *, exif_from: Path, upright: bool, quality: int, progress: Progress) -> None:
+    """AVIF depuis `image`. EXIF et profil ICC viennent de `exif_from` (le fichier copié) ; l'orientation EXIF,
+    ignorée dans l'AVIF, est appliquée aux pixels (si `upright` est faux, le post-traitement l'a déjà fait)."""
+    from PIL import Image, ImageOps
+
+    progress(0.0, "lecture")
+    with Image.open(exif_from) as meta_im:
+        exif = meta_im.getexif()
+        icc = meta_im.info.get("icc_profile")
+    if 0x0112 in exif:
+        exif[0x0112] = 1
+    with Image.open(image) as im:
+        im.load()
+        pixels = ImageOps.exif_transpose(im) if upright else im
+        pixels = pixels.convert("RGB")
+    progress(0.3, "encodage AVIF")
+    kwargs: dict = {"quality": quality, "speed": 6}
+    if len(exif):
+        kwargs["exif"] = exif.tobytes()
+    if icc:
+        kwargs["icc_profile"] = icc
+    pixels.save(out, "AVIF", **kwargs)
+    with Image.open(out) as check:
+        check.load()
+        if check.size != pixels.size:
+            raise ProcessError("dimensions AVIF inattendues")
+    progress(1.0, "")
+
+
+def _duration(path: Path) -> float:
+    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "json", str(path)],
+                         capture_output=True, text=True)
+    try:
+        return float(json.loads(out.stdout)["format"].get("duration") or 0)
+    except (ValueError, KeyError, json.JSONDecodeError):
+        return 0.0
+
+
+def compress_video(video: Path, out: Path, *, crf: int, progress: Progress) -> None:
+    total = _duration(video)
+    cmd = ["ffmpeg", "-v", "error", "-nostdin", "-y", "-i", str(video), "-map", "0:v:0", "-map", "0:a?", "-map_metadata", "0",
+           "-c:v", "libvpx-vp9", "-crf", str(crf), "-b:v", "0", "-row-mt", "1", "-cpu-used", "2", "-pix_fmt", "yuv420p",
+           "-c:a", "libopus", "-b:a", "128k", "-progress", "pipe:1", "-nostats", "-f", "webm", str(out)]
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    assert proc.stdout is not None and proc.stderr is not None
+    for line in proc.stdout:
+        if line.startswith("out_time_us=") and total:
+            try:
+                progress(int(line.split("=")[1]) / 1e6 / total, "encodage WebM")
+            except ValueError:
+                pass
+    err = proc.stderr.read()
+    if proc.wait() != 0:
+        raise ProcessError(err.strip() or "ffmpeg a échoué")
+    got = _duration(out)
+    if total and abs(got - total) > max(1.0, total * 0.02):
+        raise ProcessError(f"durée inattendue après compression ({got:.1f} s au lieu de {total:.1f} s)")
+
+
+def transform(kind: str, src: Path, out: Path, *, cfg: Config, profile: Profile | None, suffix: str,
+              progress: Progress = lambda f, s: None) -> None:
+    """`src` (format d'origine) → `out` (format final). Lève ProcessError ; `out` n'existe pas en cas d'échec."""
+    command = command_for(profile, kind)
+    fmt = cfg.photo_format if kind == "photo" else cfg.video_format
+    if fmt == "none":
+        raise ProcessError("aucune compression configurée")
+    work = Path(tempfile.mkdtemp(prefix=".dcim-", dir=out.parent))
+    try:
+        step, upright = src, True
+        if command:
+            progress(0.0, "post-traitement")
+            step = work / ("step.png" if kind == "photo" else "step.mkv")
+            run_command(command, src, step, suffix)
+            upright = False
+        scaled: Progress = lambda f, s: progress((0.1 if command else 0.0) + f * (0.9 if command else 1.0), s)
+        if kind == "photo":
+            compress_photo(step, out, exif_from=src, upright=upright, quality=cfg.photo_quality, progress=scaled)
+        else:
+            compress_video(step, out, crf=cfg.video_crf, progress=scaled)
+    except Exception:
+        out.unlink(missing_ok=True)
+        raise
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+class Bar:
+    """Barre de progression d'un fichier sur stderr (une ligne réécrite, terminal seulement)."""
+
+    def __init__(self, label: str):
+        self.label, self.tty, self.t0 = label, sys.stderr.isatty(), time.monotonic()
+
+    def __call__(self, fraction: float, step: str = "") -> None:
+        if not self.tty:
+            return
+        f = min(max(fraction, 0.0), 1.0)
+        width = shutil.get_terminal_size((100, 20)).columns
+        name = self.label if len(self.label) <= 34 else "…" + self.label[-33:]
+        line = f"{'█' * int(f * 24)}{'░' * (24 - int(f * 24))} {f * 100:3.0f} %  {name}  {step}"
+        sys.stderr.write("\r\033[K" + line[: width - 1])
+        sys.stderr.flush()
+
+    def clear(self) -> None:
+        if self.tty:
+            sys.stderr.write("\r\033[K")
+            sys.stderr.flush()

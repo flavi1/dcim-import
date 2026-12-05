@@ -39,6 +39,9 @@ class Console:
 @pytest.fixture
 def env(tmp_path):
     cfg = parse_config(DEFAULT_CONFIG)
+    cfg.photo_format = cfg.video_format = "none"  # ces tests vérifient la copie brute ; la chaîne est testée à part
+    for prof in cfg.profiles:
+        prof.photo_postprocess = prof.video_postprocess = ""
     cfg.photos_dir = tmp_path / "Photos"
     cfg.videos_dir = tmp_path / "Videos"
     db = Database(tmp_path / "db.sqlite")
@@ -249,7 +252,9 @@ def test_cli_dry_run_with_source(tmp_path, capsys):
     (root / "DCIM/100MEDIA").mkdir(parents=True)
     make_jpeg(root / "DCIM/100MEDIA/FILE0001.JPG", dt="2026:11:29 10:00:00")
     cfg = tmp_path / "config.toml"
-    cfg.write_text(DEFAULT_CONFIG.replace("~/Images/Photos", str(tmp_path / "P")).replace("~/Videos", str(tmp_path / "V")))
+    cfg.write_text(DEFAULT_CONFIG.replace("~/Images/Photos", str(tmp_path / "P")).replace("~/Videos", str(tmp_path / "V")).replace('"avif"', '"none"').replace('"webm"', '"none"')
+                   .replace('photo_postprocess = "enhance-media --suffix={suffix} {in} {out}"', "")
+                   .replace('video_postprocess = "enhance-media --suffix={suffix} {in} {out}"', ""))
     code = main(
         ["--dry-run", "--source", str(root), "--config", str(cfg), "--db", str(tmp_path / "d.db"),
          "--log", str(tmp_path / "l.log"), "--no-ffprobe"],

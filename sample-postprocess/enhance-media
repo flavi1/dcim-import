@@ -1,20 +1,25 @@
-"""Amélioration des photos et vidéos d'un appareil ancien : niveaux, saturation, désembuage, netteté.
+#!/usr/bin/env python3
+"""enhance-media : améliore UN fichier (photo ou vidéo) et écrit le résultat dans un autre fichier.
+
+    enhance-media [--suffix .3D.HSBS] [--no-deconvolve] ENTREE SORTIE
+
+Ce script ne connaît ni dossier, ni base, ni compression : il lit ENTREE, écrit SORTIE, et c'est tout. dcim-import
+l'appelle sur chaque fichier d'un appareil (commande `photo_postprocess` / `video_postprocess` du profil) puis compresse
+le résultat. Copiez-le dans ~/.local/bin (chmod +x) ; dépendances : python3-numpy, python3-pil, python3-scipy
+(facultatif, plus rapide), ffmpeg pour les vidéos.
+
+  * photo : SORTIE est une image sans perte (.png ou .tif), pixels déjà redressés selon l'orientation EXIF ;
+  * vidéo : SORTIE est un .mkv quasi sans perte (H.264 CRF 10, audio FLAC), les images ne sont pas désembuées.
 
 Aucun traitement n'est propre à la stéréo : l'image est traitée comme une image ordinaire. Seule la géométrie des
-pixels est connue (un format demi-largeur « .3D.HSBS » est deux fois plus fin en largeur) pour que le noyau de flou
-supposé de l'objectif soit rond une fois l'image affichée.
-
-Les étapes sont les mêmes pour les photos (numpy) et les vidéos (filtres ffmpeg). Les valeurs qui dépendent du
-contenu (point noir, point blanc) sont estimées une fois : sur l'image pour une photo, sur quelques images
-réparties dans la durée pour une vidéo (pas de variation d'une image à l'autre, donc pas de scintillement).
+pixels est connue (un fichier « .3D.HSBS » est deux fois plus fin en largeur, ce qui règle la forme des noyaux de flou).
 
 Étapes, dans l'ordre :
-  1. levels      : point noir / point blanc (centiles de la luminance), étirement linéaire ;
-  2. saturation  : chroma × amount autour de la luminance Rec. 601, atténuée dans les hautes lumières ;
-  3. deconvolve  : désembuage par Richardson-Lucy (photos seulement), noyau gaussien ;
-  4. sharpen     : masque flou sur la luminance, avec un seuil pour ne pas renforcer le bruit.
-
-Dépendances : numpy (et scipy si présent, plus rapide pour la déconvolution). Pillow lit/écrit les images.
+  1. niveaux      : point noir / blanc (centiles de la luminance ; photo : l'image, vidéo : 8 images réparties dans la durée
+                    pour que les valeurs ne changent pas d'une image à l'autre), étirement linéaire ;
+  2. saturation   : chroma × 1,25 autour de la luminance Rec. 601, atténuée dans les hautes lumières ;
+  3. désembuage   : Richardson-Lucy (photos seulement), noyau gaussien ;
+  4. netteté      : masque flou sur la luminance, avec un seuil pour ne pas renforcer le bruit.
 """
 
 from __future__ import annotations
@@ -198,3 +203,124 @@ def ffmpeg_filter(geometry: Geometry, params: Params, recipe: Recipe = Recipe())
                      f":la={fmt(recipe.sharpen_amount)}:cx=3:cy=3:ca=0")
     parts.append("format=yuv420p")
     return ",".join(parts)
+
+
+# ------------------------------------------------------------------ fichiers
+
+import argparse
+import json
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+VIDEO_EXT = {".avi", ".mp4", ".m4v", ".mov", ".mkv", ".webm", ".mts", ".m2ts", ".mpg", ".mpeg", ".3gp", ".wmv"}
+
+
+class Bar:
+    """Barre de progression sur stderr (terminal seulement)."""
+
+    def __init__(self, label: str):
+        self.label, self.tty = label, sys.stderr.isatty()
+
+    def update(self, fraction: float, step: str = "") -> None:
+        if not self.tty:
+            return
+        f = min(max(fraction, 0.0), 1.0)
+        width = shutil.get_terminal_size((100, 20)).columns
+        name = self.label if len(self.label) <= 30 else "…" + self.label[-29:]
+        line = f"  {'█' * int(f * 20)}{'░' * (20 - int(f * 20))} {f * 100:3.0f} %  {name}  {step}"
+        sys.stderr.write("\r\033[K" + line[: width - 1])
+        sys.stderr.flush()
+
+    def clear(self) -> None:
+        if self.tty:
+            sys.stderr.write("\r\033[K")
+            sys.stderr.flush()
+
+
+def photo(src: Path, out: Path, geometry: Geometry, recipe: Recipe, bar: Bar) -> None:
+    from PIL import Image, ImageOps
+
+    bar.update(0.0, "lecture")
+    with Image.open(src) as im:
+        im.load()
+        arr = np.asarray(ImageOps.exif_transpose(im).convert("RGB"))
+    params = estimate([arr], recipe)
+    res = apply_photo(arr, geometry, params, recipe, progress=lambda f, s: bar.update(0.05 + 0.85 * f, s))
+    bar.update(0.95, "écriture")
+    Image.fromarray(res).save(out)
+
+
+def probe(path: Path) -> dict:
+    data = json.loads(subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height:format=duration",
+         "-of", "json", str(path)], capture_output=True, text=True, check=True).stdout)
+    st = data["streams"][0]
+    return {"width": int(st["width"]), "height": int(st["height"]), "duration": float(data["format"].get("duration") or 0)}
+
+
+def sample_frames(path: Path, info: dict, count: int = 8):
+    w = 960
+    h = max(2, round(info["height"] * w / info["width"] / 2) * 2)
+    frames = []
+    for i in range(count):
+        raw = subprocess.run(
+            ["ffmpeg", "-v", "error", "-ss", f"{info['duration'] * (i + 0.5) / count:.2f}", "-i", str(path),
+             "-frames:v", "1", "-vf", f"scale={w}:{h}", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+            capture_output=True).stdout
+        if len(raw) == w * h * 3:
+            frames.append(np.frombuffer(raw, np.uint8).reshape(h, w, 3))
+    return frames
+
+
+def video(src: Path, out: Path, geometry: Geometry, recipe: Recipe, bar: Bar) -> None:
+    info = probe(src)
+    bar.update(0.0, "analyse")
+    frames = sample_frames(src, info)
+    vf = ["-vf", ffmpeg_filter(geometry, estimate(frames, recipe), recipe)] if frames else []
+    cmd = ["ffmpeg", "-v", "error", "-nostdin", "-y", "-i", str(src), "-map", "0:v:0", "-map", "0:a?", "-map_metadata", "0",
+           *vf, "-c:v", "libx264", "-crf", "10", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-c:a", "flac",
+           "-progress", "pipe:1", "-nostats", "-f", "matroska", str(out)]
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    for line in proc.stdout:
+        if line.startswith("out_time_us=") and info["duration"]:
+            try:
+                bar.update(int(line.split("=")[1]) / 1e6 / info["duration"], "vidéo")
+            except ValueError:
+                pass
+    err = proc.stderr.read()
+    if proc.wait() != 0:
+        raise RuntimeError(err.strip() or "ffmpeg a échoué")
+
+
+def main(argv=None) -> int:
+    p = argparse.ArgumentParser(description="Améliore un fichier photo ou vidéo (niveaux, saturation, désembuage, netteté).")
+    p.add_argument("entree", type=Path)
+    p.add_argument("sortie", type=Path)
+    p.add_argument("--suffix", default=None, metavar="SUFFIXE",
+                   help="format des pixels, ex. .3D.HSBS (demi-largeur) ; défaut : lu dans le nom du fichier d'entrée")
+    p.add_argument("--no-deconvolve", action="store_true", help="sans désembuage (photos)")
+    a = p.parse_args(argv)
+    if not a.entree.is_file():
+        print(f"enhance-media : {a.entree} introuvable", file=sys.stderr)
+        return 2
+    suffix = a.suffix if a.suffix is not None else (re.search(r"\.3D\.[HF]?(?:SBS|TAB)(?=\.[^.]+$)", a.entree.name, re.I) or [""])[0]
+    geometry = Geometry.from_suffix(suffix)
+    recipe = Recipe(deconvolve=not a.no_deconvolve)
+    bar = Bar(a.entree.name)
+    try:
+        (video if a.entree.suffix.lower() in VIDEO_EXT else photo)(a.entree, a.sortie, geometry, recipe, bar)
+    except Exception as exc:  # noqa: BLE001
+        bar.clear()
+        a.sortie.unlink(missing_ok=True)
+        print(f"enhance-media : {exc}", file=sys.stderr)
+        return 1
+    bar.clear()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
