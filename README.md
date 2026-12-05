@@ -140,7 +140,7 @@ netteté) : copiez-le dans `~/.local/bin` (dépendances : `python3-numpy python3
 [compression]
 photo = "avif"
 video = "webm"
-video_crf = 45
+video_crf = 50
 
 [[profile]]
 name = "Caméra 3D DVC (Ambarella)"

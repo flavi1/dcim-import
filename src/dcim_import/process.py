@@ -122,25 +122,55 @@ def _duration(path: Path) -> float:
         return 0.0
 
 
-def compress_video(video: Path, out: Path, *, crf: int, progress: Progress) -> None:
-    total = _duration(video)
-    cmd = ["ffmpeg", "-v", "error", "-nostdin", "-y", "-i", str(video), "-map", "0:v:0", "-map", "0:a?", "-map_metadata", "0",
-           "-c:v", "libvpx-vp9", "-crf", str(crf), "-b:v", "0", "-row-mt", "1", "-cpu-used", "2", "-pix_fmt", "yuv420p",
+# Réglages VP9 essayés dans l'ordre : le premier qui fonctionne sert. Les suivants retirent les options que certaines
+# versions de ffmpeg/libvpx refusent (« Could not open encoder » / « Invalid argument »).
+VP9_SETTINGS = (
+    ["-row-mt", "1", "-cpu-used", "2"],
+    ["-cpu-used", "4"],
+    [],
+)
+
+
+def _encode_webm(video: Path, out: Path, crf: int, extra: list[str], metadata: bool, total: float, progress: Progress):
+    cmd = ["ffmpeg", "-v", "error", "-nostdin", "-y", "-i", str(video), "-map", "0:v:0", "-map", "0:a?",
+           *(["-map_metadata", "0"] if metadata else ["-map_metadata", "-1"]),
+           "-c:v", "libvpx-vp9", "-crf", str(crf), "-b:v", "0", *extra, "-pix_fmt", "yuv420p",
            "-c:a", "libopus", "-b:a", "128k", "-progress", "pipe:1", "-nostats", "-f", "webm", str(out)]
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    assert proc.stdout is not None and proc.stderr is not None
+    errfile = tempfile.TemporaryFile("w+")
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=errfile, text=True)
+    assert proc.stdout is not None
     for line in proc.stdout:
         if line.startswith("out_time_us=") and total:
             try:
                 progress(int(line.split("=")[1]) / 1e6 / total, "encodage WebM")
             except ValueError:
                 pass
-    err = proc.stderr.read()
-    if proc.wait() != 0:
-        raise ProcessError(err.strip() or "ffmpeg a échoué")
-    got = _duration(out)
-    if total and abs(got - total) > max(1.0, total * 0.02):
-        raise ProcessError(f"durée inattendue après compression ({got:.1f} s au lieu de {total:.1f} s)")
+    code = proc.wait()
+    errfile.seek(0)
+    err = errfile.read().strip()
+    errfile.close()
+    return code, err, cmd
+
+
+def compress_video(video: Path, out: Path, *, crf: int, progress: Progress) -> None:
+    total = _duration(video)
+    failures: list[str] = []
+    for extra in VP9_SETTINGS:
+        for metadata in (True, False):
+            if not metadata and extra is not VP9_SETTINGS[-1]:
+                continue  # copie des métadonnées retirée seulement en dernier recours
+            out.unlink(missing_ok=True)
+            code, err, cmd = _encode_webm(video, out, crf, extra, metadata, total, progress)
+            if code == 0 and out.is_file() and out.stat().st_size > 0:
+                got = _duration(out)
+                if total and abs(got - total) > max(1.0, total * 0.02):
+                    raise ProcessError(f"durée inattendue après compression ({got:.1f} s au lieu de {total:.1f} s)")
+                return
+            failures.append(f"{' '.join(cmd)}\n{err}")
+    out.unlink(missing_ok=True)
+    version = subprocess.run(["ffmpeg", "-version"], capture_output=True, text=True).stdout.splitlines()[:1]
+    raise ProcessError("ffmpeg a échoué avec tous les réglages VP9 (" + (version[0] if version else "version inconnue")
+                       + ")\nDernière tentative :\n" + failures[-1])
 
 
 def transform(kind: str, src: Path, out: Path, *, cfg: Config, profile: Profile | None, suffix: str,
