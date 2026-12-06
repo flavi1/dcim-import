@@ -132,7 +132,7 @@ et reçoit chemin, taille et hash du fichier final.
 
 **Post-traitement par appareil** (facultatif, dans le profil) : `photo_postprocess` / `video_postprocess` sont des
 commandes lancées sur chaque fichier de l'appareil, avec `{in}` (fichier copié), `{out}` (à produire : `.png` pour une
-photo, `.mkv` pour une vidéo) et `{suffix}` (ex. `.3D.HSBS`). Le programme ne connaît ni dossier, ni base, ni compression.
+photo, `.nut` pour une vidéo) et `{suffix}` (ex. `.3D.HSBS`). Le programme ne connaît ni dossier, ni base, ni compression.
 `sample-postprocess/enhance-media` en est un exemple (niveaux, saturation, désembuage Richardson-Lucy pour les photos,
 netteté) : copiez-le dans `~/.local/bin` (dépendances : `python3-numpy python3-pil python3-scipy ffmpeg`).
 

@@ -9,7 +9,7 @@ le résultat. Copiez-le dans ~/.local/bin (chmod +x) ; dépendances : python3-nu
 (facultatif, plus rapide), ffmpeg pour les vidéos.
 
   * photo : SORTIE est une image sans perte (.png ou .tif), pixels déjà redressés selon l'orientation EXIF ;
-  * vidéo : SORTIE est un .mkv quasi sans perte (H.264 CRF 10, audio FLAC), les images ne sont pas désembuées.
+  * vidéo : SORTIE est un .nut (conteneur ffmpeg, plus robuste que .mkv avec ffmpeg 8) quasi sans perte (H.264 CRF 10, audio FLAC), les images ne sont pas désembuées.
 
 Aucun traitement n'est propre à la stéréo : l'image est traitée comme une image ordinaire. Seule la géométrie des
 pixels est connue (un fichier « .3D.HSBS » est deux fois plus fin en largeur, ce qui règle la forme des noyaux de flou).
@@ -283,7 +283,7 @@ def video(src: Path, out: Path, geometry: Geometry, recipe: Recipe, bar: Bar) ->
     vf = ["-vf", ffmpeg_filter(geometry, estimate(frames, recipe), recipe)] if frames else []
     cmd = ["ffmpeg", "-v", "error", "-nostdin", "-y", "-i", str(src), "-map", "0:v:0", "-map", "0:a?", "-map_metadata", "0",
            *vf, "-c:v", "libx264", "-crf", "10", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-c:a", "flac",
-           "-progress", "pipe:1", "-nostats", "-f", "matroska", str(out)]
+           "-progress", "pipe:1", "-nostats", "-f", "nut", str(out)]
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     for line in proc.stdout:
         if line.startswith("out_time_us=") and info["duration"]:

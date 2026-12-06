@@ -1,7 +1,7 @@
 """Post-traitement externe puis compression d'un fichier copié (photo → AVIF, vidéo → WebM).
 
 Chaîne appliquée à UN fichier, indépendamment de tout dossier ou de la base :
-    fichier copié ──[commande du profil, facultative]──▶ .png / .mkv ──[compression]──▶ .avif / .webm
+    fichier copié ──[commande du profil, facultative]──▶ .png / .nut ──[compression]──▶ .avif / .webm
 La commande est un programme externe (voir sample-postprocess/) : il lit {in}, écrit {out}, c'est tout.
 """
 
@@ -203,7 +203,7 @@ def transform(kind: str, src: Path, out: Path, *, cfg: Config, profile: Profile 
         step, upright = src, True
         if command:
             progress(0.0, "post-traitement")
-            step = work / ("step.png" if kind == "photo" else "step.mkv")
+            step = work / ("step.png" if kind == "photo" else "step.nut")
             run_command(command, src, step, suffix)
             upright = False
         scaled: Progress = lambda f, s: progress((0.1 if command else 0.0) + f * (0.9 if command else 1.0), s)

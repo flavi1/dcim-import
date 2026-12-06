@@ -37,7 +37,7 @@ video_crf = 50        # 0–63, plus petit = meilleure qualité mais fichier plu
 stale_days = 90
 
 # `photo_postprocess` / `video_postprocess` (facultatifs) : commande lancée sur CHAQUE fichier de l'appareil,
-# {in} = fichier copié, {out} = fichier à produire (.png pour une photo, .mkv pour une vidéo), {suffix} = ex. .3D.HSBS.
+# {in} = fichier copié, {out} = fichier à produire (.png pour une photo, .nut pour une vidéo), {suffix} = ex. .3D.HSBS.
 # Le script ne connaît ni dossier ni base (voir sample-postprocess/enhance-media). Exige une compression.
 #
 # Un profil associe un appareil à un suffixe 3D (convention Kodi/Emby) :
