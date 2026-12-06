@@ -131,13 +131,27 @@ VP9_SETTINGS = (
 )
 
 
-def _encode_webm(video: Path, out: Path, crf: int, extra: list[str], metadata: bool, total: float, progress: Progress):
-    cmd = ["ffmpeg", "-v", "error", "-nostdin", "-y", "-i", str(video), "-map", "0:v:0", "-map", "0:a?",
-           *(["-map_metadata", "0"] if metadata else ["-map_metadata", "-1"]),
+def _encode_webm(video: Path, out: Path, crf: int, extra: list[str], metadata: bool, total: float,
+                 progress: Progress, piped: bool = False):
+    """`piped` : un premier ffmpeg décode en flux brut (NUT) vers le second, qui encode. Contourne
+    les échecs du graphe de filtres observés avec ffmpeg 8 sur certains fichiers intermédiaires."""
+    meta = ["-map_metadata", "0"] if metadata else ["-map_metadata", "-1"]
+    cmd = ["ffmpeg", "-v", "error", "-nostdin", "-y", "-i", "pipe:0" if piped else str(video),
+           "-map", "0:v:0", "-map", "0:a?", *meta,
            "-c:v", "libvpx-vp9", "-crf", str(crf), "-b:v", "0", *extra, "-pix_fmt", "yuv420p",
            "-c:a", "libopus", "-b:a", "128k", "-progress", "pipe:1", "-nostats", "-f", "webm", str(out)]
     errfile = tempfile.TemporaryFile("w+")
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=errfile, text=True)
+    dec = None
+    if piped:
+        dec = subprocess.Popen(["ffmpeg", "-v", "error", "-nostdin", "-i", str(video), "-map", "0:v:0", "-map", "0:a?",
+                                "-map_metadata", "0", "-c:v", "rawvideo", "-c:a", "pcm_s16le", "-f", "nut", "pipe:1"],
+                               stdout=subprocess.PIPE, stderr=errfile)
+        cmd = ["(décodage en flux brut) |", *cmd]
+    proc = subprocess.Popen(cmd[1:] if piped else cmd, stdin=dec.stdout if dec else None,
+                            stdout=subprocess.PIPE, stderr=errfile, text=True)
+    if dec:
+        assert dec.stdout is not None
+        dec.stdout.close()
     assert proc.stdout is not None
     for line in proc.stdout:
         if line.startswith("out_time_us=") and total:
@@ -146,6 +160,9 @@ def _encode_webm(video: Path, out: Path, crf: int, extra: list[str], metadata: b
             except ValueError:
                 pass
     code = proc.wait()
+    if dec:
+        dcode = dec.wait()
+        code = code or dcode
     errfile.seek(0)
     err = errfile.read().strip()
     errfile.close()
@@ -155,18 +172,19 @@ def _encode_webm(video: Path, out: Path, crf: int, extra: list[str], metadata: b
 def compress_video(video: Path, out: Path, *, crf: int, progress: Progress) -> None:
     total = _duration(video)
     failures: list[str] = []
-    for extra in VP9_SETTINGS:
-        for metadata in (True, False):
-            if not metadata and extra is not VP9_SETTINGS[-1]:
-                continue  # copie des métadonnées retirée seulement en dernier recours
-            out.unlink(missing_ok=True)
-            code, err, cmd = _encode_webm(video, out, crf, extra, metadata, total, progress)
-            if code == 0 and out.is_file() and out.stat().st_size > 0:
-                got = _duration(out)
-                if total and abs(got - total) > max(1.0, total * 0.02):
-                    raise ProcessError(f"durée inattendue après compression ({got:.1f} s au lieu de {total:.1f} s)")
-                return
-            failures.append(f"{' '.join(cmd)}\n{err}")
+    s0, s1, s2 = VP9_SETTINGS
+    # (réglages, métadonnées, flux brut) : du plus rapide au dernier recours
+    attempts = [(s0, True, False), (s0, True, True), (s1, True, False), (s1, True, True),
+                (s2, True, False), (s2, False, False), (s2, False, True)]
+    for extra, metadata, piped in attempts:
+        out.unlink(missing_ok=True)
+        code, err, cmd = _encode_webm(video, out, crf, extra, metadata, total, progress, piped)
+        if code == 0 and out.is_file() and out.stat().st_size > 0:
+            got = _duration(out)
+            if total and abs(got - total) > max(1.0, total * 0.02):
+                raise ProcessError(f"durée inattendue après compression ({got:.1f} s au lieu de {total:.1f} s)")
+            return
+        failures.append(f"{' '.join(cmd)}\n{err}")
     out.unlink(missing_ok=True)
     version = subprocess.run(["ffmpeg", "-version"], capture_output=True, text=True).stdout.splitlines()[:1]
     raise ProcessError("ffmpeg a échoué avec tous les réglages VP9 (" + (version[0] if version else "version inconnue")
