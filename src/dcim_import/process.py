@@ -1,4 +1,4 @@
-"""Post-traitement externe puis compression d'un fichier copié (photo → AVIF, vidéo → WebM).
+"""Post-traitement externe puis compression d'un fichier copié (photo → AVIF, vidéo → MP4/H.264 ou WebM).
 
 Chaîne appliquée à UN fichier, indépendamment de tout dossier ou de la base :
     fichier copié ──[commande du profil, facultative]──▶ .png / .nut ──[compression]──▶ .avif / .webm
@@ -29,7 +29,7 @@ class ProcessError(Exception):
 def final_ext(cfg: Config, kind: str, current_ext: str) -> str:
     """Extension du fichier une fois traité (celle d'origine si aucune compression n'est configurée)."""
     fmt = cfg.photo_format if kind == "photo" else cfg.video_format
-    return {"avif": ".avif", "webm": ".webm"}.get(fmt, current_ext.lower())
+    return {"avif": ".avif", "webm": ".webm", "mp4": ".mp4"}.get(fmt, current_ext.lower())
 
 
 def command_for(profile: Profile | None, kind: str) -> str:
@@ -55,10 +55,14 @@ def check_tools(cfg: Config, profiles_and_kinds: list[tuple[Profile | None, str]
                 problems.append("Pillow est installé mais sans AVIF (Pillow ≥ 11.3 ou paquet python3-pil récent requis)")
         except ImportError:
             problems.append("module Pillow absent (sudo apt install python3-pil)")
-    if "video" in kinds and cfg.video_format == "webm":
+    if "video" in kinds and cfg.video_format in ("webm", "mp4"):
         for tool in ("ffmpeg", "ffprobe"):
             if not shutil.which(tool):
                 problems.append(f"{tool} introuvable (sudo apt install ffmpeg)")
+        if shutil.which("ffmpeg") and cfg.video_format == "mp4":
+            enc = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"], capture_output=True, text=True).stdout
+            if "libx264" not in enc:
+                problems.append("ffmpeg est installé sans l'encodeur libx264 (nécessaire pour video = \"mp4\")")
     seen: set[tuple[int, str]] = set()
     for profile, kind in profiles_and_kinds:
         if (id(profile), kind) in seen:
@@ -169,9 +173,45 @@ def _encode_webm(video: Path, out: Path, crf: int, extra: list[str], metadata: b
     return code, err, cmd
 
 
-def compress_video(video: Path, out: Path, *, crf: int, progress: Progress) -> None:
+def _encode_mp4(video: Path, out: Path, crf: int, metadata: bool, total: float, progress: Progress):
+    """H.264 High, niveau 4.1, 4:2:0 8 bits + AAC : profil que décodent les puces graphiques depuis ~2011."""
+    cmd = ["ffmpeg", "-v", "error", "-nostdin", "-y", "-i", str(video), "-map", "0:v:0", "-map", "0:a?",
+           *(["-map_metadata", "0"] if metadata else ["-map_metadata", "-1"]),
+           "-c:v", "libx264", "-preset", "medium", "-crf", str(crf), "-profile:v", "high", "-level:v", "4.1",
+           "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart",
+           "-progress", "pipe:1", "-nostats", "-f", "mp4", str(out)]
+    errfile = tempfile.TemporaryFile("w+")
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=errfile, text=True)
+    assert proc.stdout is not None
+    for line in proc.stdout:
+        if line.startswith("out_time_us=") and total:
+            try:
+                progress(int(line.split("=")[1]) / 1e6 / total, "encodage MP4")
+            except ValueError:
+                pass
+    code = proc.wait()
+    errfile.seek(0)
+    err = errfile.read().strip()
+    errfile.close()
+    return code, err, cmd
+
+
+def compress_video(video: Path, out: Path, *, crf: int, progress: Progress, fmt: str = "webm") -> None:
     total = _duration(video)
-    failures: list[str] = []
+    if fmt == "mp4":
+        failures: list[str] = []
+        for metadata in (True, False):
+            out.unlink(missing_ok=True)
+            code, err, cmd = _encode_mp4(video, out, crf, metadata, total, progress)
+            if code == 0 and out.is_file() and out.stat().st_size > 0:
+                got = _duration(out)
+                if total and abs(got - total) > max(1.0, total * 0.02):
+                    raise ProcessError(f"durée inattendue après compression ({got:.1f} s au lieu de {total:.1f} s)")
+                return
+            failures.append(f"{' '.join(cmd)}\n{err}")
+        out.unlink(missing_ok=True)
+        raise ProcessError("ffmpeg a échoué (H.264)\n" + failures[-1])
+    failures = []
     s0, s1, s2 = VP9_SETTINGS
     # (réglages, métadonnées, flux brut) : du plus rapide au dernier recours
     attempts = [(s0, True, False), (s0, True, True), (s1, True, False), (s1, True, True),
@@ -210,7 +250,7 @@ def transform(kind: str, src: Path, out: Path, *, cfg: Config, profile: Profile 
         if kind == "photo":
             compress_photo(step, out, exif_from=src, upright=upright, quality=cfg.photo_quality, progress=scaled)
         else:
-            compress_video(step, out, crf=cfg.video_crf, progress=scaled)
+            compress_video(step, out, crf=cfg.video_crf, progress=scaled, fmt=cfg.video_format)
     except Exception:
         out.unlink(missing_ok=True)
         raise

@@ -129,3 +129,52 @@ def test_config_validation():
         parse_config('[compression]\nphoto = "heic"\n')
     with pytest.raises(ConfigError):
         parse_config('[[profile]]\nname = "X"\nphoto_postprocess = "cmd {in} {out}"\n')
+
+
+# ---------------------------------------------------------------- vidéo MP4 (H.264, décodage matériel)
+
+import shutil as _shutil
+import subprocess as _sp
+
+import pytest as _pytest
+
+
+def _config_text(video: str, extra: str = "") -> str:
+    return f'[compression]\nphoto = "none"\nvideo = "{video}"\n{extra}\n'
+
+
+def test_mp4_final_ext_and_default_crf(tmp_path):
+    from dcim_import.process import final_ext
+    from dcim_import.profiles import load_config
+
+    f = tmp_path / "c.toml"
+    f.write_text(_config_text("mp4"))
+    cfg = load_config(f)
+    assert cfg.video_format == "mp4" and cfg.video_crf == 32
+    assert final_ext(cfg, "video", ".AVI") == ".mp4"
+    f.write_text(_config_text("webm"))
+    assert load_config(f).video_crf == 45
+
+
+def test_mp4_rejects_webm_crf(tmp_path):
+    from dcim_import.profiles import ConfigError, load_config
+
+    f = tmp_path / "c.toml"
+    f.write_text(_config_text("mp4", "video_crf = 45"))
+    with _pytest.raises(ConfigError, match="mp4"):
+        load_config(f)
+
+
+@_pytest.mark.skipif(not _shutil.which("ffmpeg"), reason="ffmpeg absent")
+def test_mp4_encoding_is_h264_high_level41(tmp_path):
+    from dcim_import.process import compress_video
+
+    src = tmp_path / "in.avi"
+    _sp.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=640x360:d=2:r=30", "-f", "lavfi",
+             "-i", "sine=d=2", "-c:v", "libx264", "-c:a", "pcm_s16le", str(src)], check=True)
+    out = tmp_path / "out.mp4.part"
+    compress_video(src, out, crf=32, progress=lambda f, s: None, fmt="mp4")
+    info = _sp.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_name,profile,level,pix_fmt",
+                    "-of", "compact", str(out)], capture_output=True, text=True).stdout
+    assert "codec_name=h264" in info and "profile=High" in info and "level=41" in info and "pix_fmt=yuv420p" in info
+    assert "codec_name=aac" in info

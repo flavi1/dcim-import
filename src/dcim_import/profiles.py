@@ -28,8 +28,10 @@ videos = "~/Videos"
 # Appliquée à TOUS les fichiers, après l'éventuel post-traitement du profil.
 photo = "avif"        # "avif" (nécessite Pillow) ou "none"
 photo_quality = 60    # 0–100
-video = "webm"        # "webm" (VP9 + Opus, nécessite ffmpeg) ou "none"
-video_crf = 45        # 0–63, plus petit = meilleure qualité mais fichier plus gros (capteur bruité : 45–50)
+video = "mp4"         # "mp4" (H.264 + AAC : décodage matériel sur presque tous les ordinateurs), "webm" (VP9 + Opus : décodé
+                      # par le processeur seul sur un vieux portable) ou "none". Nécessite ffmpeg.
+# video_crf : qualité, plus petit = meilleure qualité mais fichier plus gros. mp4 : 0–51, défaut 32 (capteur bruité ;
+# 28 = 2× plus gros). webm : 0–63, défaut 45.
 
 [clock]
 # Si le fichier le plus récent de la carte a plus de N jours (ou est dans le futur),
@@ -80,8 +82,8 @@ class Config:
     stale_days: int = 90
     photo_format: str = "none"   # compression finale : "avif" | "none"
     photo_quality: int = 60
-    video_format: str = "none"   # "webm" | "none"
-    video_crf: int = 45
+    video_format: str = "none"   # "mp4" | "webm" | "none"
+    video_crf: int = 32
     profiles: list[Profile] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
 
@@ -103,11 +105,18 @@ def parse_config(text: str) -> Config:
         photo_format=str(data.get("compression", {}).get("photo", "none")).lower(),
         photo_quality=int(data.get("compression", {}).get("photo_quality", 60)),
         video_format=str(data.get("compression", {}).get("video", "none")).lower(),
-        video_crf=int(data.get("compression", {}).get("video_crf", 45)),
+        video_crf=int(data.get("compression", {}).get("video_crf", -1)),
     )
-    for key, allowed in (("photo_format", ("avif", "none")), ("video_format", ("webm", "none"))):
+    for key, allowed in (("photo_format", ("avif", "none")), ("video_format", ("mp4", "webm", "none"))):
         if getattr(cfg, key) not in allowed:
             raise ConfigError(f"[compression] {key[:5]} : « {getattr(cfg, key)} » inconnu (attendu : {' ou '.join(allowed)})")
+    if cfg.video_crf < 0:  # absent : défaut propre au format
+        cfg.video_crf = 45 if cfg.video_format == "webm" else 32
+    if cfg.video_format == "mp4" and not 0 <= cfg.video_crf <= 40:
+        raise ConfigError(f"[compression] video_crf = {cfg.video_crf} : pour mp4 (H.264) attendu entre 0 et 40, "
+                          "typiquement 28–34 (la valeur 45 était celle du WebM) ; supprimez la ligne pour le défaut")
+    if cfg.video_format == "webm" and not 0 <= cfg.video_crf <= 63:
+        raise ConfigError(f"[compression] video_crf = {cfg.video_crf} : pour webm attendu entre 0 et 63")
     for i, raw in enumerate(data.get("profile", []), start=1):
         name = str(raw.get("name", f"profil {i}"))
         suffix = str(raw.get("suffix", ""))
@@ -134,7 +143,7 @@ def parse_config(text: str) -> Config:
         if profile.photo_postprocess and cfg.photo_format == "none":
             raise ConfigError(f"profil « {profile.name} » : photo_postprocess exige [compression] photo = \"avif\"")
         if profile.video_postprocess and cfg.video_format == "none":
-            raise ConfigError(f"profil « {profile.name} » : video_postprocess exige [compression] video = \"webm\"")
+            raise ConfigError(f"profil « {profile.name} » : video_postprocess exige une compression vidéo (mp4 ou webm)")
     return cfg
 
 

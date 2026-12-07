@@ -126,7 +126,10 @@ Rien n'est supprimé sur la carte, et la base n'est renseignée, qu'une fois la 
 la carte intacte et ne laisse aucun fichier de travail).
 
 **Compression globale** (tous les fichiers, section `[compression]` de la configuration) : `photo = "avif"` (Pillow ≥ 11.3,
-EXIF conservé, orientation appliquée aux pixels) et `video = "webm"` (VP9 + Opus, ffmpeg) ; `"none"` désactive.
+EXIF conservé, orientation appliquée aux pixels) et `video = "mp4"` (H.264 High niveau 4.1 + AAC, ffmpeg avec libx264) ; `"none"` désactive. Le MP4 est choisi parce que les
+puces graphiques (même anciennes) décodent le H.264 matériellement, alors que le VP9 (`video = "webm"`, VP9 + Opus) retombe
+sur le processeur seul et peut saccader sur un vieux portable. `video_crf` : mp4 0–40 (défaut 32, 28 = environ 2× plus gros),
+webm 0–63 (défaut 45) ; une valeur de WebM (45) est refusée pour le mp4.
 Le nom définitif porte l'extension finale (`HH_MM_SS[.3D.HSBS].avif`) ; la base garde le sha256 de l'original (identité)
 et reçoit chemin, taille et hash du fichier final.
 
@@ -139,8 +142,8 @@ netteté) : copiez-le dans `~/.local/bin` (dépendances : `python3-numpy python3
 ```toml
 [compression]
 photo = "avif"
-video = "webm"
-video_crf = 45
+video = "mp4"
+video_crf = 32
 
 [[profile]]
 name = "Caméra 3D DVC (Ambarella)"
