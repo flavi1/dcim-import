@@ -29,7 +29,7 @@ videos = "~/Videos"
 photo = "avif"        # "avif" (nécessite Pillow) ou "none"
 photo_quality = 60    # 0–100
 video = "webm"        # "webm" (VP9 + Opus, nécessite ffmpeg) ou "none"
-video_crf = 50        # 0–63, plus petit = meilleure qualité mais fichier plus gros (capteur bruité + post-traitement : 48–54)
+video_crf = 45        # 0–63, plus petit = meilleure qualité mais fichier plus gros (capteur bruité : 45–50)
 
 [clock]
 # Si le fichier le plus récent de la carte a plus de N jours (ou est dans le futur),
@@ -51,7 +51,6 @@ stale_days = 90
 name = "Caméra 3D DVC (Ambarella)"
 suffix = ".3D.HSBS"
 photo_postprocess = "enhance-media --suffix={suffix} {in} {out}"
-video_postprocess = "enhance-media --suffix={suffix} {in} {out}"
 
   [[profile.match]]          # branchée en USB (les deux unités : carte et mémoire interne)
   usb_id = "0d64:5566"
@@ -82,7 +81,7 @@ class Config:
     photo_format: str = "none"   # compression finale : "avif" | "none"
     photo_quality: int = 60
     video_format: str = "none"   # "webm" | "none"
-    video_crf: int = 50
+    video_crf: int = 45
     profiles: list[Profile] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
 
@@ -104,7 +103,7 @@ def parse_config(text: str) -> Config:
         photo_format=str(data.get("compression", {}).get("photo", "none")).lower(),
         photo_quality=int(data.get("compression", {}).get("photo_quality", 60)),
         video_format=str(data.get("compression", {}).get("video", "none")).lower(),
-        video_crf=int(data.get("compression", {}).get("video_crf", 50)),
+        video_crf=int(data.get("compression", {}).get("video_crf", 45)),
     )
     for key, allowed in (("photo_format", ("avif", "none")), ("video_format", ("webm", "none"))):
         if getattr(cfg, key) not in allowed:

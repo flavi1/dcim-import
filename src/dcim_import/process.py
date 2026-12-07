@@ -125,8 +125,8 @@ def _duration(path: Path) -> float:
 # Réglages VP9 essayés dans l'ordre : le premier qui fonctionne sert. Les suivants retirent les options que certaines
 # versions de ffmpeg/libvpx refusent (« Could not open encoder » / « Invalid argument »).
 VP9_SETTINGS = (
-    ["-row-mt", "1", "-cpu-used", "2"],
-    ["-cpu-used", "4"],
+    ["-row-mt", "1", "-tile-columns", "2", "-cpu-used", "2"],  # 4 colonnes de tuiles : décodage réparti sur les cœurs
+    ["-tile-columns", "2", "-cpu-used", "4"],
     [],
 )
 

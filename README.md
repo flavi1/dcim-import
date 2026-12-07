@@ -140,13 +140,12 @@ netteté) : copiez-le dans `~/.local/bin` (dépendances : `python3-numpy python3
 [compression]
 photo = "avif"
 video = "webm"
-video_crf = 50
+video_crf = 45
 
 [[profile]]
 name = "Caméra 3D DVC (Ambarella)"
 suffix = ".3D.HSBS"
 photo_postprocess = "enhance-media --suffix={suffix} {in} {out}"
-video_postprocess = "enhance-media --suffix={suffix} {in} {out}"
 ```
 
 **Fichiers déjà importés** : `dcim-import --reprocess DOSSIER…` applique la chaîne récursivement (profil : celui de la base,
